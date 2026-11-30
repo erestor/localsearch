@@ -140,7 +140,7 @@ namespace Algorithm::TabuSearch {
 						Ctoolhu::Event::Fire(Algorithm::Events::FeasibleSolutionFound { &solution, this->elapsedTime() });
 					}
 				}
-				Ctoolhu::Event::Fire(Events::AfterStep { noImprovements });
+				Ctoolhu::Event::Fire(Events::AfterStep { noImprovements, solution.getFitness(), _bestSolutionPtr->getFitness() });
 			}
 
 			//Cycle is finished with some solution, make sure we use one with the best fitness found, preferring current to the saved best if equal.

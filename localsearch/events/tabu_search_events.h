@@ -1,6 +1,7 @@
 #ifndef _algorithm_tabu_search_events_included_
 #define _algorithm_tabu_search_events_included_
 
+#include "../fitness.hpp"
 #include <chrono>
 #include <string>
 
@@ -30,6 +31,8 @@ namespace Algorithm {
 
 		struct AfterStep {
 			int noImprovements;
+			Algorithm::Fitness currentFitness;
+			Algorithm::Fitness bestFitness;
 		};
 
 		struct AfterRandomStepChosen {
