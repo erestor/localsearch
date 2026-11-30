@@ -66,7 +66,8 @@ namespace Algorithm::ChainedSearch {
 			if (!_config.initial.first.empty())
 				initialAlgorithm = SingleFactory<Solution>::Instance().createAlgorithm(_config.initial.first, _config.initial.second, this);
 
-			while (!this->isStopRequested() && !solution.getFitness().isZero() && _config.repeat-- > 0) {
+			int remainingRepeats{_config.repeat}; //keep the config intact for the next start
+			while (!this->isStopRequested() && !solution.getFitness().isZero() && remainingRepeats-- > 0) {
 				solution = *storedSolutionPtr;
 				if (initialAlgorithm)
 					initialAlgorithm->start(solution);

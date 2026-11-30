@@ -43,7 +43,7 @@ namespace Algorithm::TabuSearch {
 		const Config &getConfig() const noexcept { return _config; }
 
 		//Assesses given step in the context of the running algorithm to see if it's a candidate for continuation.
-		//Returns true if the step can be considered as the next one to take.
+		//Returns true if the step is tabu and can't be taken as the next one, unless it's an aspiration step.
 		bool isTabu(const Step &step) const
 		{
 			return _tabuList.isTabu(step);
