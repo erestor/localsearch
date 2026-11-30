@@ -1,6 +1,7 @@
 #ifndef _algorithm_tabu_search_events_included_
 #define _algorithm_tabu_search_events_included_
 
+#include "../fitness.hpp"
 #include <chrono>
 #include <string>
 
@@ -30,10 +31,13 @@ namespace Algorithm {
 
 		struct AfterStep {
 			int noImprovements;
+			Algorithm::Fitness currentFitness;
+			Algorithm::Fitness bestFitness;
 		};
 
-		struct AfterRandomStepChosen {
-			int size;
+		//fires when several equally good steps were found, before the searcher chooses one of them (the choice need not be random)
+		struct MultipleBestStepsFound {
+			int size; //number of equally good steps
 		};
 
 		struct CycleDetected {

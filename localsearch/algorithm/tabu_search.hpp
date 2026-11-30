@@ -40,12 +40,10 @@ namespace Algorithm::TabuSearch {
 			int dynamicAdaptationThreshold; //how many steps before dynamic adaptation kicks in
 		};
 
-		void enableExtensions() noexcept final { _config.extended = true; }
-		void disableExtensions() noexcept final { _config.extended = false; }
 		const Config &getConfig() const noexcept { return _config; }
 
 		//Assesses given step in the context of the running algorithm to see if it's a candidate for continuation.
-		//Returns true if the step can be considered as the next one to take.
+		//Returns true if the step is tabu and can't be taken as the next one, unless it's an aspiration step.
 		bool isTabu(const Step &step) const
 		{
 			return _tabuList.isTabu(step);
@@ -78,7 +76,7 @@ namespace Algorithm::TabuSearch {
 			if (!_init(solution))
 				return false;
 
-			const int maxSteps{_config.maxSteps * (_config.extended ? 2 : 1)};
+			const int maxSteps{_config.maxSteps};
 			bool improved{false};
 			int executedSteps{0};
 			int noImprovements{0};
@@ -142,7 +140,7 @@ namespace Algorithm::TabuSearch {
 						Ctoolhu::Event::Fire(Algorithm::Events::FeasibleSolutionFound { &solution, this->elapsedTime() });
 					}
 				}
-				Ctoolhu::Event::Fire(Events::AfterStep { noImprovements });
+				Ctoolhu::Event::Fire(Events::AfterStep { noImprovements, solution.getFitness(), _bestSolutionPtr->getFitness() });
 			}
 
 			//Cycle is finished with some solution, make sure we use one with the best fitness found, preferring current to the saved best if equal.
@@ -156,7 +154,7 @@ namespace Algorithm::TabuSearch {
 			return improved;
 		}
 
-		//returns random element from the container (next step the solution should take)
+		//returns the next step the solution should take, chosen from the container
 		std::shared_ptr<Step> _getNextStep(const std::vector<std::shared_ptr<Step>> &steps) const
 		{
 			switch (steps.size()) {
@@ -166,8 +164,8 @@ namespace Algorithm::TabuSearch {
 				case 1:
 					return steps[0];
 				default: {
-					Ctoolhu::Event::Fire(Events::AfterRandomStepChosen { static_cast<int>(steps.size()) });
-					return Ctoolhu::Random::Select(steps);
+					Ctoolhu::Event::Fire(Events::MultipleBestStepsFound { static_cast<int>(steps.size()) });
+					return _chooseStep(steps);
 				}
 			}
 		}
@@ -183,6 +181,12 @@ namespace Algorithm::TabuSearch {
 
 		//get container with continuation steps for the tabu search
 		virtual std::vector<std::shared_ptr<Step>> _getBestSteps(Solution &) const = 0;
+
+		//choose the next step from several equally good ones, a random one by default
+		virtual std::shared_ptr<Step> _chooseStep(const std::vector<std::shared_ptr<Step>> &steps) const
+		{
+			return Ctoolhu::Random::Select(steps);
+		}
 
 		Config _config;
 		std::unique_ptr<Solution> _bestSolutionPtr; //holds best solution found so far
