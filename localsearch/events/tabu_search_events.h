@@ -35,7 +35,7 @@ namespace Algorithm {
 			Algorithm::Fitness bestFitness;
 		};
 
-		struct AfterRandomStepChosen {
+		struct MultipleBestStepsFound {
 			int size;
 		};
 
