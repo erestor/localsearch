@@ -52,7 +52,7 @@ namespace Algorithm::TabuSearch {
 		//aspiration steps are those that improve the best solution
 		bool isAspiration(const Step &step, Fitness currentFitness) const
 		{
-			return (currentFitness + step.delta()) < _bestSolutionPtr->getFitness();
+			return (currentFitness + step.delta()) < _bestFitness;
 		}
 
 	  protected:
@@ -72,6 +72,7 @@ namespace Algorithm::TabuSearch {
 		{
 			_tabuList.clear();
 			_bestSolutionPtr = std::make_unique<Solution>(solution);
+			_bestFitness = _bestSolutionPtr->getFitness();
 			Fitness bestFeasible{solution.isFeasible() ? solution.getFitness() : Fitness::worst()}; //holds the fitness of the best feasible solution found so far
 			if (!_init(solution))
 				return false;
@@ -133,6 +134,7 @@ namespace Algorithm::TabuSearch {
 					}
 					if (foundBest) {
 						*_bestSolutionPtr = solution;
+						_bestFitness = actual;
 						Ctoolhu::Event::Fire(Algorithm::Events::BestSolutionFound { &solution, this->elapsedTime() });
 					}
 					if (solution.isFeasible() && actual < bestFeasible) {
@@ -190,6 +192,7 @@ namespace Algorithm::TabuSearch {
 
 		Config _config;
 		std::unique_ptr<Solution> _bestSolutionPtr; //holds best solution found so far
+		Fitness _bestFitness; //fitness of the best solution, kept aside for isAspiration which is called for each assessed step
 		TabuList<Step> _tabuList; //list of tabu steps
 	};
 
