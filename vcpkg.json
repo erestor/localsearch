@@ -1,0 +1,8 @@
+{
+  "name": "localsearch",
+  "version-string": "1.0",
+  "dependencies": [
+    "gtest"
+  ],
+  "builtin-baseline": "e1ff419d28c7f0a94abaf0a848fe0aeeb69b2de3"
+}

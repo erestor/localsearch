@@ -3,6 +3,7 @@
 
 #include "base.hpp"
 #include "config.hpp"
+#include "replicas.hpp"
 #include "../fitness.hpp"
 #include "../events/rna_search_events.h"
 #include <ctoolhu/random/generator.hpp>
@@ -15,32 +16,11 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
-
-#ifdef __EMSCRIPTEN__
-#include <ctoolhu/thread/async.hpp>
-#include <ctoolhu/thread/future.hpp>
-#else
-#include <future>
-#endif
 
 namespace Algorithm::RNA {
 
 	namespace Private {
-
-		constexpr auto const MaxConcurrency = 16u;
-
-		//avoid using std::async for emscripten build, see comment in Ctoolhu
-		template <typename... Args>
-		auto runAsync(Args &&... args)
-		{
-	#ifdef __EMSCRIPTEN__
-			return Ctoolhu::Thread::Future<void>{Ctoolhu::Thread::Async(std::forward<Args>(args)...)};
-	#else
-			return std::async(std::forward<Args>(args)...);
-	#endif
-		}
 
 		//Expected gain added by the last of count walkers drawn at random from those whose gains are given in ascending order:
 		//the expected best gain of count walkers less the expected best gain of count - 1 walkers.
@@ -63,6 +43,41 @@ namespace Algorithm::RNA {
 			return expectedBest(count) - expectedBest(count - 1);
 		}
 
+		//Tells when a descent has flattened, from the fitness after each round of steps.
+		//The gain per round over the last quarter of the rounds (at least MinWindow of them) is extended to all the rounds so far,
+		//which is about what walking as many rounds again would gain. The descent has flattened when this falls below
+		//the given part of the current fitness. The rounds are counted in steps, so the result does not depend on the speed.
+		class Flattening {
+
+		  public:
+
+			explicit Flattening(double minGain)
+				: _minGain{minGain} {}
+
+			//Adds the fitness after a round, returns true if the descent has flattened.
+			bool add(Fitness fitness)
+			{
+				if (_minGain <= 0)
+					return false;
+
+				_history.push_back(fitness);
+				if (_history.size() < MinWindow + 1)
+					return false;
+
+				auto const rounds = _history.size() - 1;
+				auto const window = std::max(MinWindow, rounds / 4);
+				auto const gain = _history[rounds - window] - fitness;
+				return static_cast<double>(gain) * rounds < _minGain * (fitness - Fitness{}) * window;
+			}
+
+		  private:
+
+			static constexpr size_t MinWindow{20};
+
+			double _minGain;
+			std::vector<Fitness> _history; //fitness at the start and after each round
+		};
+
 	} //ns Private
 
 	//Random Non-Ascendent search algorithm
@@ -78,23 +93,25 @@ namespace Algorithm::RNA {
 			_config.load(pt);
 			_config.maxSteps = pt.get("maxSteps", 1000);
 			_config.tickFrequency = std::max(1, pt.get("tickFrequency", 1000));
-			_config.concurrency = pt.get("concurrency", 1u);
-			_config.syncSteps = std::max(1, pt.get("syncSteps", 10000));
+			_config.concurrency = pt.get("concurrency", 0u);
+			_config.syncSteps = std::max(1, pt.get("syncSteps", 1000));
 			_config.roundLog = pt.get("roundLog", std::string{});
-			_config.adaptive = pt.get("adaptive", false);
 			_config.growMargin = pt.get("growMargin", 0.5);
 			_config.shrinkMargin = pt.get("shrinkMargin", 0.3);
+			_config.minGain = pt.get("minGain", 0.0);
 		}
 
 		struct Config : Algorithm::Config {
 			int maxSteps;
 			int tickFrequency; //how many steps between ticks, the solution events of a single replica are fired with the ticks
-			unsigned int concurrency; //maximal number of replicas walked in parallel, each on its own thread, 0 uses all hardware threads
+			//Maximal number of replicas walked in parallel, each on its own thread, 0 uses all hardware threads, always 1 in benchmark mode.
+			//The walk starts with two replicas and adapts their number to what the last one adds.
+			unsigned int concurrency;
 			int syncSteps; //how many steps the replicas walk before they are compared
 			std::string roundLog; //experimental: file to which the fitness of the replicas is written after each round
-			bool adaptive; //experimental: start with two replicas and adapt their number to what the last one contributes
-			double growMargin; //experimental: the number of replicas doubles when the last one adds at least this part of a replica's gain
-			double shrinkMargin; //experimental: the number of replicas halves when the last one of the half would add less than this part
+			double growMargin; //the number of replicas doubles when the last one adds at least this part of a replica's gain
+			double shrinkMargin; //the number of replicas halves when the last one of the half would add less than this part
+			double minGain; //experimental: the search ends when walking as long again would gain less than this part of the fitness, 0 = never
 		};
 
 		const Config &getConfig() const noexcept { return _config; }
@@ -108,9 +125,7 @@ namespace Algorithm::RNA {
 			if (!_init(solution))
 				return false;
 
-			auto const replicas = std::min(Private::MaxConcurrency,
-				std::max(_config.concurrency > 0 ? _config.concurrency : std::thread::hardware_concurrency(), 1u));
-
+			auto const replicas = Replicas::count(_config.concurrency, _config.benchmark);
 			if (replicas > 1)
 				return _runReplicas(solution, bestFeasible, replicas);
 
@@ -128,7 +143,9 @@ namespace Algorithm::RNA {
 				unreported = false;
 				_notifyIfFeasible(solution, bestFeasible);
 			};
-			while (!this->isStopRequested() && !solution.getFitness().isZero() && (noImprovements < maxSteps)) {
+			Private::Flattening flattening{_config.minGain};
+			bool flattened{flattening.add(startingFitness)};
+			while (!this->isStopRequested() && !solution.getFitness().isZero() && (noImprovements < maxSteps) && !flattened) {
 				noImprovements++;
 				executedSteps++;
 				if (_checkedWalk(solution) < 0) {
@@ -136,9 +153,14 @@ namespace Algorithm::RNA {
 					improved = true;
 					unreported = true;
 				}
+				//a walk that does not keep the feasibility may leave a feasible solution again, so this cannot wait for the tick
+				if (!_config.keepFeasible)
+					_notifyIfFeasible(solution, bestFeasible);
+
 				if (executedSteps % _config.tickFrequency == 0) {
 					report();
 					Ctoolhu::Event::Fire<Events::Tick>();
+					flattened = flattening.add(solution.getFitness());
 				}
 			}
 			report();
@@ -151,24 +173,38 @@ namespace Algorithm::RNA {
 		//Otherwise the replicas go on from where they are, as they have the same fitness.
 		bool _runReplicas(Solution &solution, Fitness bestFeasible, unsigned int replicaCount)
 		{
-			std::vector<std::unique_ptr<Solution>> replicas;
-			for (auto i = 0u; i < replicaCount; ++i)
-				replicas.push_back(std::make_unique<Solution>(solution));
+			//a replica is created when it first walks, as copying the solution is expensive and most of the replicas may never be needed
+			std::vector<std::unique_ptr<Solution>> replicas(replicaCount);
+			std::vector<FeasibleSnapshot> snapshots(replicaCount);
 
 			//The number of active replicas follows what a replica adds to the gain of a round, relative to the gain of a lone replica.
 			//Each further replica adds less, so both decisions are judged at the same count: the replicas double when the last
 			//active one adds enough, and halve when the last one of the first half would not have added enough.
-			size_t active{_config.adaptive ? std::min<size_t>(2, replicaCount) : replicaCount};
+			size_t active{std::min<size_t>(2, replicaCount)};
 			std::vector<double> gains;
 			double lastGain{0};
 			double halfGain{0};
 			double meanGain{0};
 			int statRounds{0};
+			for (size_t i = 0; i < active; ++i)
+				_copy(replicas[i], solution);
 
-			auto const job = [this](Solution &replica, unsigned int seed) {
+			//Walks a round. A feasible solution better than the given one is kept in the snapshot,
+			//as a walk that does not keep the feasibility may leave it again before the replicas are compared.
+			auto const job = [this](Solution &replica, FeasibleSnapshot &snapshot, Fitness feasibleLimit, unsigned int seed) {
 				const Ctoolhu::Random::ThreadEngine engine{seed};
-				for (int step = 0; step < _config.syncSteps && !replica.getFitness().isZero(); ++step)
-					_checkedWalk(replica);
+				snapshot.fitness = Fitness::worst();
+				auto fitness = replica.getFitness();
+				for (int step = 0; step < _config.syncSteps && !fitness.isZero(); ++step) {
+					fitness = fitness + _checkedWalk(replica);
+					if (!_config.keepFeasible && fitness < feasibleLimit && replica.isFeasible()) {
+						feasibleLimit = fitness;
+						snapshot.fitness = fitness;
+						_copy(snapshot.solution, replica);
+					}
+					if ((step + 1) % _config.tickFrequency == 0 && this->isStopRequested())
+						break;
+				}
 			};
 
 			Fitness best{solution.getFitness()};
@@ -176,21 +212,23 @@ namespace Algorithm::RNA {
 			int executedSteps{0};
 			int noImprovements{0};
 			std::vector<unsigned int> seeds(replicas.size());
-			std::vector<decltype(Private::runAsync(job, std::ref(solution), 0u))> tasks;
+			std::vector<decltype(Replicas::runAsync(job, std::ref(solution), std::ref(snapshots[0]), bestFeasible, 0u))> tasks;
 			std::ofstream roundLog;
 			if (!_config.roundLog.empty())
 				roundLog.open(_config.roundLog, std::ios::app);
 
-			while (!this->isStopRequested() && !best.isZero() && (noImprovements < _config.maxSteps)) {
+			Private::Flattening flattening{_config.minGain};
+			bool flattened{flattening.add(best)};
+			while (!this->isStopRequested() && !best.isZero() && (noImprovements < _config.maxSteps) && !flattened) {
 				//the seeds come from the shared engine, so that the walk follows from its seed
 				for (auto &seed : seeds)
 					seed = static_cast<unsigned int>(Ctoolhu::Random::IntGenerator{0, std::numeric_limits<int>::max()}());
 
 				tasks.clear();
 				for (size_t i = 1; i < active; ++i)
-					tasks.push_back(Private::runAsync(job, std::ref(*replicas[i]), seeds[i]));
+					tasks.push_back(Replicas::runAsync(job, std::ref(*replicas[i]), std::ref(snapshots[i]), bestFeasible, seeds[i]));
 
-				job(*replicas[0], seeds[0]);
+				job(*replicas[0], snapshots[0], bestFeasible, seeds[0]);
 				for (auto &task : tasks)
 					task.get();
 
@@ -204,7 +242,7 @@ namespace Algorithm::RNA {
 				noImprovements += _config.syncSteps;
 				auto const activeReplicas = std::ranges::subrange(replicas.begin(), replicas.begin() + active);
 				auto const leader = std::ranges::min_element(activeReplicas, {}, [](auto const &replica) { return replica->getFitness(); });
-				if (_config.adaptive && active > 1) {
+				if (active > 1) {
 					gains.clear();
 					for (auto const &replica : activeReplicas)
 						gains.push_back(best - replica->getFitness());
@@ -216,7 +254,23 @@ namespace Algorithm::RNA {
 					meanGain += weight * (Private::lastWalkerGain(gains, 1) - meanGain);
 					++statRounds;
 				}
-				if ((*leader)->getFitness() < best) {
+				//the best feasible solution of the round is reported even if it is not the leader or its replica has left it since
+				const bool leaderImproved{(*leader)->getFitness() < best};
+				const Solution *feasible{nullptr};
+				auto feasibleFitness = bestFeasible;
+				for (size_t i = 0; i < active; ++i) {
+					const bool isFeasible{replicas[i]->isFeasible()};
+					auto const fitness = isFeasible ? replicas[i]->getFitness() : snapshots[i].fitness;
+					if (fitness < feasibleFitness) {
+						feasibleFitness = fitness;
+						feasible = isFeasible ? replicas[i].get() : snapshots[i].solution.get();
+					}
+				}
+				if (feasible && !(leaderImproved && feasible == leader->get())) {
+					solution = *feasible;
+					_notifyIfFeasible(solution, bestFeasible);
+				}
+				if (leaderImproved) {
 					best = (*leader)->getFitness();
 					noImprovements = 0;
 					improved = true;
@@ -234,19 +288,35 @@ namespace Algorithm::RNA {
 
 					if (wanted != active) {
 						for (auto i = active; i < wanted; ++i)
-							*replicas[i] = *replicas[0];
+							_copy(replicas[i], *replicas[0]);
 
 						active = wanted;
 						lastGain = halfGain = meanGain = 0;
 						statRounds = 0;
 					}
 				}
+				flattened = flattening.add(best);
 				auto const ticks = (executedSteps + _config.syncSteps) / _config.tickFrequency - executedSteps / _config.tickFrequency;
 				executedSteps += _config.syncSteps;
 				for (int tick = 0; tick < ticks; ++tick)
 					Ctoolhu::Event::Fire<Events::Tick>();
 			}
 			return improved;
+		}
+
+		//a feasible solution a replica walked through during a round
+		struct FeasibleSnapshot {
+			std::unique_ptr<Solution> solution; //created when first needed
+			Fitness fitness{Fitness::worst()}; //worst if there is none
+		};
+
+		//Copies the solution to the destination, which is created if it does not exist yet.
+		static void _copy(std::unique_ptr<Solution> &dst, const Solution &src)
+		{
+			if (dst)
+				*dst = src;
+			else
+				dst = std::make_unique<Solution>(src);
 		}
 
 		//Walks a step and returns the fitness delta, which is never positive.

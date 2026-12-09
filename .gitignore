@@ -63,3 +63,6 @@ Icon?
 Thumbs.db
 
 
+# vcpkg #
+#########
+vcpkg_installed/
