@@ -9,7 +9,6 @@
 #include <ctoolhu/random/generator.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <algorithm>
-#include <fstream>
 #include <memory>
 #include <ranges>
 #include <stdexcept>
@@ -147,7 +146,6 @@ namespace Algorithm::RNA {
 			_config.tickFrequency = std::max(1, pt.get("tickFrequency", 1000));
 			_config.concurrency = pt.get("concurrency", 0u);
 			_config.syncSteps = std::max(1, pt.get("syncSteps", 1000));
-			_config.roundLog = pt.get("roundLog", std::string{});
 			_config.growMargin = pt.get("growMargin", 0.5);
 			_config.shrinkMargin = pt.get("shrinkMargin", 0.3);
 			_config.minGain = pt.get("minGain", 0.0);
@@ -156,11 +154,12 @@ namespace Algorithm::RNA {
 		struct Config : Algorithm::Config {
 			int maxSteps;
 			int tickFrequency; //how many steps between ticks, the solution events of a single replica are fired with the ticks
+
 			//Maximal number of replicas walked in parallel, each on its own thread, 0 uses all hardware threads, always 1 in benchmark mode.
-			//The walk starts with two replicas and adapts their number to what the last one adds.
+			//With zero (unlimited) or more than one, the walk starts with two replicas and doubles or halves their number by what a further replica adds.
 			unsigned int concurrency;
+
 			int syncSteps; //how many steps the replicas walk before they are compared
-			std::string roundLog; //experimental: file to which the fitness of the replicas is written after each round
 			double growMargin; //the number of replicas doubles when the last one adds at least this part of a replica's gain
 			double shrinkMargin; //the number of replicas halves when the last one of the half would add less than this part
 			double minGain; //experimental: the search ends when walking as long again would gain less than this part of the fitness, 0 = never
@@ -176,7 +175,7 @@ namespace Algorithm::RNA {
 			Fitness fitness{Fitness::worst()}; //worst if there is none
 		};
 
-		//what the rounds of a walk of replicas share
+		//what the replicas of a walk share
 		struct Session {
 			Solution &solution; //the solution the algorithm was started with, the events refer to it
 			//a replica is created when it first walks, as copying the solution is expensive and most of the replicas may never be needed
@@ -186,11 +185,17 @@ namespace Algorithm::RNA {
 			Fitness best;
 			Fitness bestFeasible;
 			size_t active{0}; //how many of the replicas walk
-			std::ofstream roundLog;
 			bool improved{false};
 			int executedSteps{0}; //of a replica
 			int noImprovements{0};
 		};
+
+		//Prepare for walking, if necessary. Return false if algorithm cannot run.
+		virtual bool _init(Solution &) { return true; }
+
+		//Execute a random non-worsening (non-ascendent) step.
+		//Return the fitness delta of the step.
+		virtual Fitness::delta_t _walk(Solution &) const = 0;
 
 		bool _run(Solution &solution) noexcept(false) final
 		{
@@ -210,7 +215,7 @@ namespace Algorithm::RNA {
 
 			//the improvements are reported with the ticks, as handling the events of every improving step slows a steep descent down a lot
 			bool unreported{false};
-			auto const report = [&] {
+			auto const notify = [&] {
 				if (unreported)
 					_notifyBest(solution);
 
@@ -232,12 +237,12 @@ namespace Algorithm::RNA {
 					_notifyIfFeasible(solution, bestFeasible);
 
 				if (executedSteps % _config.tickFrequency == 0) {
-					report();
+					notify();
 					Ctoolhu::Event::Fire<Events::Tick>();
 					flattened = flattening.add(solution.getFitness());
 				}
 			}
-			report();
+			notify();
 			assert(solution.getFitness() <= startingFitness && "RNA search should not worsen the solution");
 			return improved;
 		}
@@ -255,17 +260,12 @@ namespace Algorithm::RNA {
 				.best = solution.getFitness(),
 				.bestFeasible = bestFeasible
 			};
-
-			if (!_config.roundLog.empty())
-				session.roundLog.open(_config.roundLog, std::ios::app);
-
 			Private::Scaling scaling{replicaCount, _config.growMargin, _config.shrinkMargin};
 			_activate(session, scaling.count());
 			Private::Flattening flattening{_config.minGain};
 			bool flattened{flattening.add(session.best)};
 			while (!this->isStopRequested() && !session.best.isZero() && (session.noImprovements < _config.maxSteps) && !flattened) {
 				_walkRound(session);
-				_logRound(session);
 				scaling.add(session.best, _activeReplicas(session) | std::views::transform(_fitnessOf));
 				_compare(session);
 				_activate(session, scaling.count());
@@ -313,19 +313,6 @@ namespace Algorithm::RNA {
 				if ((step + 1) % _config.tickFrequency == 0 && this->isStopRequested())
 					break;
 			}
-		}
-
-		//Writes the fitness of the replicas after a round to the round log, if there is one.
-		void _logRound(Session &session) const
-		{
-			if (!session.roundLog.is_open())
-				return;
-
-			session.roundLog << this->elapsedTime().count() << ',' << session.best;
-			for (auto const &replica : _activeReplicas(session))
-				session.roundLog << ',' << replica->getFitness();
-
-			session.roundLog << std::endl;
 		}
 
 		//Compares the replicas after a round. If the best one improved the fitness, it becomes the solution and replaces the others.
@@ -424,12 +411,6 @@ namespace Algorithm::RNA {
 				Ctoolhu::Event::Fire(Algorithm::Events::FeasibleSolutionFound { &solution, this->elapsedTime() });
 			}
 		}
-
-		//Prepare for walking, if necessary.
-		//Return false if algorithm cannot run.
-		virtual bool _init(Solution &) { return true; }
-
-		virtual Fitness::delta_t _walk(Solution &) const = 0;
 
 		Config _config;
 	};

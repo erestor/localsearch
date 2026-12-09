@@ -1,6 +1,3 @@
-//----------------------------------------------------------------------------
-// Author:		Martin Klemsa
-//----------------------------------------------------------------------------
 #ifndef _algorithm_ialgorithm_exec_included
 #define _algorithm_ialgorithm_exec_included
 

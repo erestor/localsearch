@@ -82,7 +82,7 @@ namespace Algorithm::Annealing {
 
 	  private:
 
-		//what the replicas of a session share
+		//what the replicas of a run share
 		struct Session {
 			Solution &solution; //the solution the algorithm was started with, the events refer to it
 			const std::unique_ptr<Solution> bestSolution; //don't use the stack as the solution may be large
@@ -98,6 +98,20 @@ namespace Algorithm::Annealing {
 			std::atomic<bool> stop{false};
 			std::mutex mutex; //guards the solutions and what is known about them
 		};
+
+		//Prepare for annealing, if necessary. Return false if algorithm cannot run.
+		virtual bool _init(Solution &) { return true; }
+
+		//Execute a random step and keep it if it does not worsen the fitness, or with probability exp(-delta / temperature) if it does.
+		//Return the fitness delta of the step, 0 if it was not kept. It is called from several threads at once, each with its own solution.
+		virtual Fitness::delta_t _walk(Solution &, float temperature) const = 0;
+
+		//Execute a random step and keep it whatever it does to the fitness, used to sample the start temperature.
+		//Return the fitness delta of the step.
+		virtual Fitness::delta_t _shuffle(Solution &solution) const
+		{
+			return _walk(solution, std::numeric_limits<float>::max());
+		}
 
 		bool _run(Solution &solution) final
 		{
@@ -189,7 +203,7 @@ namespace Algorithm::Annealing {
 					bestFeasible = fitness;
 
 				if (isBest || isBestFeasible)
-					_report(current, session);
+					_notify(current, session);
 
 				if (leading && executedSteps % _config.tickFrequency == 0)
 					Ctoolhu::Event::Fire<RNA::Events::Tick>();
@@ -205,7 +219,7 @@ namespace Algorithm::Annealing {
 
 		//Makes a solution that is the best one of its replica known, if it is the best one of the session as well.
 		//The events refer to the solution of the session, so a replica is copied to it first.
-		void _report(Solution &current, Session &session) const
+		void _notify(Solution &current, Session &session) const
 		{
 			std::lock_guard _{session.mutex};
 			auto const fitness = current.getFitness();
@@ -253,21 +267,6 @@ namespace Algorithm::Annealing {
 				+ ", start temperature " + std::to_string(temperature)});
 
 			return temperature;
-		}
-
-		//Prepare for annealing, if necessary.
-		//Return false if algorithm cannot run.
-		virtual bool _init(Solution &) { return true; }
-
-		//Execute a random step and keep it if it does not worsen the fitness, or with probability exp(-delta / temperature) if it does.
-		//Return the fitness delta of the step, 0 if it was not kept. It is called from several threads at once, each with its own solution.
-		virtual Fitness::delta_t _walk(Solution &, float temperature) const = 0;
-
-		//Execute a random step and keep it whatever it does to the fitness, used to sample the start temperature.
-		//Return the fitness delta of the step.
-		virtual Fitness::delta_t _shuffle(Solution &solution) const
-		{
-			return _walk(solution, std::numeric_limits<float>::max());
 		}
 
 		Config _config;
