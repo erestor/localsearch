@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Win32" />
+  </Configurations>
+  <Project Path="Algorithm.vcxproj" Id="773dcb74-2204-4ea8-bf6c-deadfbdd7cfc">
+    <Build Project="false" />
+  </Project>
+  <Project Path="Localsearch.Test.vcxproj" Id="04ab29f8-ce20-4638-8823-63800df566dc" />
+</Solution>

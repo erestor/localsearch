@@ -7,13 +7,14 @@ of Skolaris, which supplies the problem-specific parts (solutions, steps and con
 
 - **Language**: C++, compiled by its consumers as C++23 (MSVC, `stdcpp23`)
 - **Libraries**: Boost 1.87 (property_tree for configuration), ctoolhu (events, random selection, singletons, timers, strong ids)
-- **Tests**: none in this repository; the code is exercised by the GAScheduler tests and console runs
+- **Tests**: Google Test (vcpkg port `gtest`, declared in `vcpkg.json`) in `test/`, built by `Localsearch.Test.vcxproj`.
+  They cover RNA search, annealing and the replicas; the rest is exercised by the GAScheduler tests and console runs
 
 Layout of `localsearch`:
 
 - `algorithm/` - algorithm templates: `AlgorithmBase` in `base.hpp` (start, stop, pause, timing, nesting), tabu search
-  with its tabu list, RNA (random non-ascendent) search, chained search, the null algorithm and `Config` with the settings
-  shared by all algorithms
+  with its tabu list, RNA (random non-ascendent) search, simulated annealing, `replicas.hpp` with what the algorithms walking
+  parallel replicas share, chained search, the null algorithm and `Config` with the settings shared by all algorithms
 - `interface/` - abstract interfaces (`IAlgorithm`, `IAlgorithmExec`, `ISolution`, `IStep`, `IStore`)
 - `events/` - event structs fired by the algorithms
 - `factory.hpp` - registry creating algorithms by name from a property tree configuration
@@ -31,6 +32,9 @@ Layout of `localsearch`:
 - Prerequisites: Visual Studio 2026 with the C++ workload, Boost 1.87 in `../boost/boost_1_87_0`,
   and the `ctoolhu` and `gascheduler` repositories checked out next to this one.
 - `Algorithm.vcxproj` only lists the headers and compiles nothing, so building it does not check the code.
+- Build and run the tests of this repository: `MSBuild.exe Localsearch.slnx /p:Configuration=Debug /p:Platform=Win32`,
+  then `Debug\Localsearch.Test.exe`. The first build restores Google Test in vcpkg manifest mode with the vcpkg bundled
+  in Visual Studio, into the ignored `vcpkg_installed` folder.
 - Verify changes by building GAScheduler against this checkout:
   `MSBuild.exe ..\gascheduler\GAScheduler.slnx /p:Configuration=Debug /p:Platform=Win32`
   (MSBuild is in `C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin`),
@@ -46,6 +50,14 @@ Layout of `localsearch`:
   instead of introducing new patterns.
 - Do not add libraries or dependencies unless the task requires them.
 - When adding or removing headers, update `Algorithm.vcxproj` and `Algorithm.vcxproj.filters`.
+  When adding or removing test files, update `Localsearch.Test.vcxproj`.
+
+## Tests
+- Test files are `test/<subject>_tests.cpp`. Name tests `Method_Conditions_Result` in a suite named after the class
+  (`TEST(RnaSearchTest, Start_WalkWorsens_Throws)`).
+- `test/support.hpp` has the solution, the searchers taking the walk as a function and the event recorder the tests share.
+  Keep the walks deterministic where the test does not need random numbers.
+- When a test guards a fix, check that it fails with the fix temporarily reverted.
 - Always add an empty line after a multi-line statement, such as a multi-line initialisation or a long chained call.
   Do not add the empty line when the next line is a closing brace.
 - Performance matters: the search loops run a step at a time for long periods. Avoid allocations, copies and

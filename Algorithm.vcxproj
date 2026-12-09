@@ -16,6 +16,8 @@
     <ClInclude Include="localsearch\algorithm\config.hpp" />
     <ClInclude Include="localsearch\algorithm\null_algorithm.hpp" />
     <ClInclude Include="localsearch\algorithm\rna_search.hpp" />
+    <ClInclude Include="localsearch\algorithm\annealing.hpp" />
+    <ClInclude Include="localsearch\algorithm\replicas.hpp" />
     <ClInclude Include="localsearch\algorithm\tabu_element.hpp" />
     <ClInclude Include="localsearch\algorithm\tabu_list.hpp" />
     <ClInclude Include="localsearch\algorithm\tabu_search.hpp" />

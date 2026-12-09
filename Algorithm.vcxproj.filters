@@ -30,6 +30,12 @@
     <ClInclude Include="localsearch\algorithm\rna_search.hpp">
       <Filter>localsearch\algorithm</Filter>
     </ClInclude>
+    <ClInclude Include="localsearch\algorithm\annealing.hpp">
+      <Filter>localsearch\algorithm</Filter>
+    </ClInclude>
+    <ClInclude Include="localsearch\algorithm\replicas.hpp">
+      <Filter>localsearch\algorithm</Filter>
+    </ClInclude>
     <ClInclude Include="localsearch\algorithm\tabu_element.hpp">
       <Filter>localsearch\algorithm</Filter>
     </ClInclude>
