@@ -39,6 +39,13 @@ namespace {
 		return 0;
 	}
 
+	//adds rounds started at the fitness of 100, after which the replicas have the given fitness
+	void addRounds(RNA::Private::Scaling &sut, int rounds, const std::vector<Fitness> &fitnesses)
+	{
+		for (int round = 0; round < rounds; ++round)
+			sut.add(Fitness{100}, fitnesses);
+	}
+
 } //ns
 
 TEST(LastWalkerGainTest, SingleWalker_GivesMeanGain)
@@ -78,6 +85,57 @@ TEST(FlatteningTest, Add_FitnessStaysTheSame_FlattensAfterTheWindow)
 		EXPECT_FALSE(sut.add(Fitness{1000}));
 
 	EXPECT_TRUE(sut.add(Fitness{1000}));
+}
+
+TEST(ScalingTest, Count_AtStart_IsTwo)
+{
+	const RNA::Private::Scaling sut{8, 0.5, 0.3};
+	EXPECT_EQ(sut.count(), 2u);
+}
+
+TEST(ScalingTest, Add_FewRounds_KeepsTheCount)
+{
+	RNA::Private::Scaling sut{8, 0.5, 0.3};
+	addRounds(sut, 19, {Fitness{100}, Fitness{90}});
+	EXPECT_EQ(sut.count(), 2u);
+}
+
+TEST(ScalingTest, Add_NoReplicaGains_KeepsTheCount)
+{
+	RNA::Private::Scaling sut{8, 0.5, 0.3};
+	addRounds(sut, 100, {Fitness{100}, Fitness{100}});
+	EXPECT_EQ(sut.count(), 2u);
+}
+
+TEST(ScalingTest, Add_CountAtMaximum_KeepsTheCount)
+{
+	RNA::Private::Scaling sut{2, 0.5, 0.3};
+	addRounds(sut, 100, {Fitness{100}, Fitness{90}});
+	EXPECT_EQ(sut.count(), 2u);
+}
+
+TEST(ScalingTest, Add_FurtherReplicasAddNothing_HalvesDownToTwo)
+{
+	RNA::Private::Scaling sut{8, 0.5, 0.3};
+	addRounds(sut, 20, {Fitness{100}, Fitness{90}});
+	ASSERT_EQ(sut.count(), 4u);
+
+	//Act
+	addRounds(sut, 20, {Fitness{90}, Fitness{90}, Fitness{90}, Fitness{90}});
+	const auto halved = sut.count();
+	addRounds(sut, 100, {Fitness{90}, Fitness{90}});
+
+	//Assert
+	EXPECT_EQ(halved, 2u);
+	EXPECT_EQ(sut.count(), 2u);
+}
+
+TEST(ScalingTest, Add_LastReplicaAddsEnough_Doubles)
+{
+	//a lone replica gains 5 on average, the second one adds as much to the best of the two
+	RNA::Private::Scaling sut{8, 0.5, 0.3};
+	addRounds(sut, 20, {Fitness{100}, Fitness{90}});
+	EXPECT_EQ(sut.count(), 4u);
 }
 
 TEST(RnaSearchTest, Start_WalkDoesNotImprove_ReturnsFalse)

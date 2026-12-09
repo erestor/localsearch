@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -83,8 +82,8 @@ namespace Algorithm::Annealing {
 
 	  private:
 
-		//what the replicas of a run share
-		struct Run {
+		//what the replicas of a session share
+		struct Session {
 			Solution &solution; //the solution the algorithm was started with, the events refer to it
 			const std::unique_ptr<Solution> bestSolution; //don't use the stack as the solution may be large
 			Fitness best;
@@ -116,7 +115,7 @@ namespace Algorithm::Annealing {
 			_firstRunDone = true;
 
 			auto const replicas = Replicas::count(_config.concurrency, _config.benchmark);
-			Run run{
+			Session session{
 				.solution = solution,
 				.bestSolution = std::make_unique<Solution>(solution),
 				.best = solution.getFitness(),
@@ -129,64 +128,56 @@ namespace Algorithm::Annealing {
 			};
 
 			if (replicas > 1)
-				_annealReplicas(run);
+				_annealReplicas(session);
 			else
-				_anneal(solution, run, true);
+				_anneal(solution, session, true);
 
-			Ctoolhu::Event::Fire(Ctoolhu::Event::Message{this->name() + ": " + std::to_string(run.executedSteps.load()) + " steps in "
+			Ctoolhu::Event::Fire(Ctoolhu::Event::Message{this->name() + ": " + std::to_string(session.executedSteps.load()) + " steps in "
 				+ std::to_string(this->elapsedTime().count()) + " ms, ended at " + std::to_string(solution.getFitness().value())
-				+ ", best " + std::to_string(run.best.value()) + (run.improved ? " (improved)" : "")});
+				+ ", best " + std::to_string(session.best.value()) + (session.improved ? " (improved)" : "")});
 
-			if (run.best < solution.getFitness() && (run.improved || !_config.acceptWorse))
-				solution = *run.bestSolution;
+			if (session.best < solution.getFitness() && (session.improved || !_config.acceptWorse))
+				solution = *session.bestSolution;
 
-			return run.improved;
+			return session.improved;
 		}
 
 		//Anneals copies of the solution, each on its own thread and with its own random engine, so that the threads neither wait
 		//for each other nor depend on each other's timing. The solution is left as the replica that ended best.
-		void _annealReplicas(Run &run) const
+		void _annealReplicas(Session &session) const
 		{
 			std::vector<std::unique_ptr<Solution>> replicas;
 			std::vector<unsigned int> seeds;
-			for (auto i = 0u; i < run.replicas; ++i) {
-				replicas.push_back(std::make_unique<Solution>(run.solution));
-				seeds.push_back(static_cast<unsigned int>(Ctoolhu::Random::IntGenerator{0, std::numeric_limits<int>::max()}()));
+			for (auto i = 0u; i < session.replicas; ++i) {
+				replicas.push_back(std::make_unique<Solution>(session.solution));
+				seeds.push_back(Replicas::seed());
 			}
-			auto const job = [this, &run](Solution &replica, unsigned int seed, bool leading) {
-				const Ctoolhu::Random::ThreadEngine engine{seed};
+			Replicas::runAll(session.replicas, [this, &session, &replicas, &seeds](size_t i) {
+				const Ctoolhu::Random::ThreadEngine engine{seeds[i]};
 				try {
-					_anneal(replica, run, leading);
+					_anneal(*replicas[i], session, i == 0);
 				}
 				catch (...) {
-					run.stop = true; //otherwise the error would wait for the other replicas to cool down
+					session.stop = true; //otherwise the error would wait for the other replicas to cool down
 					throw;
 				}
-			};
-
-			std::vector<decltype(Replicas::runAsync(job, std::ref(run.solution), 0u, false))> tasks;
-			for (auto i = 1u; i < run.replicas; ++i)
-				tasks.push_back(Replicas::runAsync(job, std::ref(*replicas[i]), seeds[i], false));
-
-			job(*replicas[0], seeds[0], true);
-			for (auto &task : tasks)
-				task.get();
+			});
 
 			auto const ended = std::ranges::min_element(replicas, {}, [](auto const &replica) { return replica->getFitness(); });
-			run.solution = **ended;
+			session.solution = **ended;
 		}
 
-		//Cools the current solution down, which is either the solution of the run or its replica.
-		void _anneal(Solution &current, Run &run, bool leading) const
+		//Cools the current solution down, which is either the solution of the session or its replica.
+		void _anneal(Solution &current, Session &session, bool leading) const
 		{
 			auto best = current.getFitness();
 			auto bestFeasible = Fitness::worst();
-			double temperature{run.startTemperature};
+			double temperature{session.startTemperature};
 			int executedSteps{0};
-			while (executedSteps < run.coolingSteps && !current.getFitness().isZero() && !run.stop) {
+			while (executedSteps < session.coolingSteps && !current.getFitness().isZero() && !session.stop) {
 				executedSteps++;
 				_walk(current, static_cast<float>(temperature));
-				temperature *= run.cooling;
+				temperature *= session.cooling;
 
 				auto const fitness = current.getFitness();
 				const bool isBest{fitness < best};
@@ -198,44 +189,44 @@ namespace Algorithm::Annealing {
 					bestFeasible = fitness;
 
 				if (isBest || isBestFeasible)
-					_report(current, run);
+					_report(current, session);
 
 				if (leading && executedSteps % _config.tickFrequency == 0)
 					Ctoolhu::Event::Fire<RNA::Events::Tick>();
 
-				if (executedSteps % run.stopCheckFrequency == 0 && this->isStopRequested())
-					run.stop = true;
+				if (executedSteps % session.stopCheckFrequency == 0 && this->isStopRequested())
+					session.stop = true;
 			}
 			if (current.getFitness().isZero())
-				run.stop = true; //nothing left for the other replicas to find
+				session.stop = true; //nothing left for the other replicas to find
 
-			run.executedSteps += executedSteps;
+			session.executedSteps += executedSteps;
 		}
 
-		//Makes a solution that is the best one of its replica known, if it is the best one of the run as well.
-		//The events refer to the solution of the run, so a replica is copied to it first.
-		void _report(Solution &current, Run &run) const
+		//Makes a solution that is the best one of its replica known, if it is the best one of the session as well.
+		//The events refer to the solution of the session, so a replica is copied to it first.
+		void _report(Solution &current, Session &session) const
 		{
-			std::lock_guard _{run.mutex};
+			std::lock_guard _{session.mutex};
 			auto const fitness = current.getFitness();
-			const bool isBest{fitness < run.best};
-			const bool isBestFeasible{fitness < run.bestFeasible && current.isFeasible()};
+			const bool isBest{fitness < session.best};
+			const bool isBestFeasible{fitness < session.bestFeasible && current.isFeasible()};
 			if (!isBest && !isBestFeasible)
 				return;
 
-			if (&current != &run.solution)
-				run.solution = current;
+			if (&current != &session.solution)
+				session.solution = current;
 
 			if (isBest) {
-				run.best = fitness;
-				*run.bestSolution = current;
-				run.improved = true;
-				Ctoolhu::Event::Fire(Algorithm::Events::CurrentSolutionChanged { &run.solution, this->elapsedTime() });
-				Ctoolhu::Event::Fire(Algorithm::Events::BestSolutionFound { &run.solution, this->elapsedTime() });
+				session.best = fitness;
+				*session.bestSolution = current;
+				session.improved = true;
+				Ctoolhu::Event::Fire(Algorithm::Events::CurrentSolutionChanged { &session.solution, this->elapsedTime() });
+				Ctoolhu::Event::Fire(Algorithm::Events::BestSolutionFound { &session.solution, this->elapsedTime() });
 			}
 			if (isBestFeasible) {
-				run.bestFeasible = fitness;
-				Ctoolhu::Event::Fire(Algorithm::Events::FeasibleSolutionFound { &run.solution, this->elapsedTime() });
+				session.bestFeasible = fitness;
+				Ctoolhu::Event::Fire(Algorithm::Events::FeasibleSolutionFound { &session.solution, this->elapsedTime() });
 			}
 		}
 

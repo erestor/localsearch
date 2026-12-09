@@ -89,7 +89,7 @@ the improvements get rare and more replicas find them sooner.
 | Key | Default | Meaning |
 |---|---|---|
 | `maxSteps` | 1000 | steps without improvement after which the search ends |
-| `concurrency` | 0 | maximal number of replicas, 0 = all hardware threads (at most 16), 1 = a single walk on the calling thread |
+| `concurrency` | 0 | maximal number of replicas, 0 = all hardware threads, 1 = a single walk on the calling thread |
 | `syncSteps` | 1000 | steps the replicas walk before they are compared |
 | `growMargin` | 0.5 | the replicas double when the last one adds at least this part of a single replica's gain |
 | `shrinkMargin` | 0.3 | the replicas halve when the last one of the first half would add less than this part |
@@ -127,7 +127,7 @@ the start to the end temperature in `coolingSteps` steps, after which the algori
 | `reheatTemperature` | 0 | start temperature of the second and later runs, 0 = the same as in the first run |
 | `reheatEndTemperature`, `reheatSteps` | as in the first run | end temperature and cooling steps of the reheated runs |
 | `acceptWorse` | true | when no solution better than the starting one was found, keep the annealed solution although it is worse. The best solution found is restored otherwise |
-| `concurrency` | 0 | number of replicas, 0 = all hardware threads (at most 16), 1 = a single one on the calling thread |
+| `concurrency` | 0 | number of replicas, 0 = all hardware threads, 1 = a single one on the calling thread |
 | `tickFrequency` | 1000 | steps between `Tick` events |
 
 ### Chained search
